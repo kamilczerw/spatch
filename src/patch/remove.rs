@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::{
     patch::error::PatchError,
     path::{Segment, Spath},
-    resolve::{ResolveError, find_item, resolve_mut, value_type_desc},
+    resolve::{ResolveError, find_item, resolve_mut, split_member_names, value_type_desc},
 };
 
 /// The "remove" operation removes the value at the target location.
@@ -21,14 +21,17 @@ pub fn remove(doc: &mut Value, path: Spath) -> Result<(), PatchError> {
         return Err(PatchError::CannotRemoveRoot);
     }
 
+    let path = split_member_names(doc, &path).into_owned();
     let parent = path.parent().ok_or(PatchError::missing_parent(&path))?;
 
     let target = resolve_mut(doc, &parent)?;
 
     match target {
         Value::Object(map) => {
-            let field = path.field().ok_or(PatchError::missing_final_token(&path))?;
-            map.remove(&field)
+            let name = path
+                .member_name()
+                .ok_or(PatchError::missing_final_token(&path))?;
+            map.remove(&name)
                 .ok_or(PatchError::target_not_found(&path))?;
         }
         Value::Array(arr) => {

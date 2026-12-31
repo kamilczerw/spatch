@@ -34,15 +34,12 @@ pub(super) fn convert_verbose_error(input: &str, err: VerboseError<&str>) -> Pat
     PathError::InvalidSyntax { position, message }
 }
 
-pub(super) const UNEXPECTED_SQ_BRACKET_MSG: &str = "unexpected '['. '[' may only appear at the start of a segment (immediately after '/'). \
-                            Fix: insert a '/' before it (e.g. '/foo/[...]') or remove '['.";
-
 pub(super) fn trailing_input_error(input: &str, rest: &str) -> PathError {
     let position = input.len().saturating_sub(rest.len());
     let ch = rest.chars().next();
 
     let message = match ch {
-        Some('[') => UNEXPECTED_SQ_BRACKET_MSG.to_string(),
+        Some('~') => "unexpected '~'. Fix: write '~0' for '~', or '~1' for '/'.".to_string(),
         Some(c) => format!(
             "unexpected character '{}'. Fix: remove it or check the segment syntax at this position.",
             c

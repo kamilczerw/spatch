@@ -1,9 +1,11 @@
 mod error;
+mod filter;
 mod parser;
 
 use std::fmt::Display;
 
-pub use crate::path::error::PathError;
+pub use crate::path::{error::PathError, filter::Filter};
+pub(crate) use filter::{Condition, Literal};
 
 use parser::parse_path;
 
@@ -12,9 +14,8 @@ pub enum Segment {
     /// Represents a field in the object.
     Field(String),
 
-    /// Represents a filter for array elements.
-    /// Key is the field name to filter on, and value is the expected value.
-    Filter(Vec<(String, String)>),
+    /// Represents a filter for array elements, or an object member whose name looks like one.
+    Filter(Filter),
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
@@ -101,11 +102,7 @@ impl Spath {
 
     /// Appends one filter segment carrying every `(key, value)` pair, in the order given.
     pub fn push_filters<'a>(&self, pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
-        let filters = pairs
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        self.push(Segment::Filter(filters))
+        self.push(Segment::Filter(Filter::new(pairs)))
     }
 
     /// Returns a parent path, or None if there is no parent.
@@ -128,6 +125,19 @@ impl Spath {
         })
     }
 
+    /// Name of the member that the last segment refers to if its parent is an object. Unlike
+    /// [`Spath::field`], this includes filters, whose text is an ordinary name there.
+    ///
+    /// ```text
+    /// /a/b~1c -> b/c    /a/[id=x] -> [id=x]    "" -> None
+    /// ```
+    pub(crate) fn member_name(&self) -> Option<String> {
+        match self.segments.last()? {
+            Segment::Field(field) => Some(field.clone()),
+            Segment::Filter(filter) => filter.member_name(),
+        }
+    }
+
     pub fn last_segment(&self) -> Option<&Segment> {
         self.segments.last()
     }
@@ -147,27 +157,17 @@ impl Spath {
     }
 }
 
+/// Writes the path as a JSON Pointer: `~` and `/` inside a segment become `~0` and `~1`. A filter
+/// that was read from a path is printed unchanged.
 impl Display for Spath {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut path_str = String::new();
         for segment in &self.segments {
             match segment {
-                Segment::Field(field) => {
-                    path_str.push('/');
-                    path_str.push_str(field);
-                }
-                Segment::Filter(filters) => {
-                    path_str.push_str("/[");
-                    let filter_strs: Vec<String> = filters
-                        .iter()
-                        .map(|(k, v)| format!("{}={}", k, v))
-                        .collect();
-                    path_str.push_str(&filter_strs.join(","));
-                    path_str.push(']');
-                }
+                Segment::Field(field) => write!(f, "/{}", parser::escape_token(field))?,
+                Segment::Filter(filter) => write!(f, "/{filter}")?,
             }
         }
-        write!(f, "{}", path_str)
+        Ok(())
     }
 }
 
@@ -194,8 +194,6 @@ impl<'de> serde::Deserialize<'de> for Spath {
 mod tests {
     use assert2::check;
 
-    use crate::path::error::UNEXPECTED_SQ_BRACKET_MSG;
-
     use super::*;
 
     #[test]
@@ -207,7 +205,7 @@ mod tests {
             segments: vec![
                 Segment::Field("field1".to_string()),
                 Segment::Field("field2".to_string()),
-                Segment::Filter(vec![("filterKey".to_string(), "filterValue".to_string())]),
+                Segment::Filter(vec![("filterKey".to_string(), "filterValue".to_string())].into()),
                 Segment::Field("field3".to_string()),
             ],
         };
@@ -217,14 +215,6 @@ mod tests {
 
     #[test]
     fn test_spath_try_from_with_invalid_format_should_fail() {
-        check!(
-            Spath::try_from("/foo[bar=baz]/field3")
-                == Err(PathError::invalid_syntax(4, UNEXPECTED_SQ_BRACKET_MSG))
-        );
-        check!(
-            Spath::try_from("/foo[bar=baz")
-                == Err(PathError::invalid_syntax(4, UNEXPECTED_SQ_BRACKET_MSG))
-        );
         check!(
             Spath::try_from("fooba/rbaz")
                 == Err(PathError::invalid_syntax(
@@ -240,7 +230,7 @@ mod tests {
             segments: vec![
                 Segment::Field("field1".to_string()),
                 Segment::Field("field2".to_string()),
-                Segment::Filter(vec![("filterKey".to_string(), "filterValue".to_string())]),
+                Segment::Filter(vec![("filterKey".to_string(), "filterValue".to_string())].into()),
                 Segment::Field("field3".to_string()),
             ],
         };
@@ -308,5 +298,37 @@ mod tests {
         check!(parent.is_parent_of(&child));
         check!(!parent.is_parent_of(&non_child));
         check!(!child.is_parent_of(&parent));
+    }
+
+    #[test]
+    fn spath_should_accept_brackets_in_member_names() {
+        for (path, name) in [
+            ("/foo[bar=baz]", "foo[bar=baz]"),
+            ("/foo[bar=baz", "foo[bar=baz"),
+            ("/[abc]", "[abc]"),
+            ("/[id=]", "[id=]"),
+        ] {
+            let expected = Spath::default().push(Segment::Field(name.to_string()));
+            check!(Spath::try_from(path) == Ok(expected), "{path}");
+        }
+    }
+
+    #[test]
+    fn spath_with_an_unescaped_tilde_should_fail() {
+        let error = Spath::try_from("/a~2b").unwrap_err().to_string();
+        check!(
+            error.contains("position 2") && error.contains("~0"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn spath_display_should_escape_tokens_as_json_pointer() {
+        let path = Spath::default()
+            .push(Segment::Field("a/b~1".to_string()))
+            .push_filter("id", "x/y~");
+
+        check!(path.to_string() == "/a~1b~01/[id='x~1y~0']");
+        check!(Spath::try_from("/a~1b~01/[id='x~1y~0']") == Ok(path));
     }
 }

@@ -262,8 +262,32 @@ and paths carry one pair per field, in the schema's order:
     /items/[region=eu,code=a1]/qty
 
 An empty array, or one with non-string entries, is an invalid declaration and is reported as a
-diff error. Errors for composite keys name the field at fault. Values containing `,` or `]` are
-not representable in a path filter.
+diff error. Errors for composite keys name the field at fault.
+
+### Path syntax
+
+A path is a [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), so `~` and `/` inside a key are
+written `~0` and `~1`. In addition, a segment that is applied to an array can be a filter:
+
+| Path | Selects |
+| --- | --- |
+| `/items/[id=q13]` | the item whose `id` is `q13`, or the number or boolean with that text |
+| `/items/[region=eu,code=a1]` | the item that matches both fields |
+| `/items/[id='a,b']` | the item whose `id` is the string `a,b` |
+| `/items/[id='11']` | the item whose `id` is the string `11`, never the number |
+| `/items/['item id'=a]` | the item whose `item id` is `a` |
+| `/items/[id='a~1b']` | the item whose `id` is `a/b` |
+
+`spatch diff` quotes a value when it is empty, has whitespace at either end, contains `,`, `]`, `/` or
+`~`, or starts with a quote. It quotes a field name unless that consists of letters, digits, `_` and
+`-`. Quoted text follows the string literals of [JSONPath](https://www.rfc-editor.org/rfc/rfc9535#section-2.3.1.1):
+single or double quotes, with backslash escapes.
+
+An unquoted value also matches loosely if no item has exactly that text: `[id=TRUE]` finds the boolean
+`true`, and `[id=a~1b]` finds the string `a~1b`, as in version 0.7. A quoted value never does.
+
+If several items match, the first one is selected. On an object, a segment in brackets is an ordinary
+key.
 
 ### Library
 

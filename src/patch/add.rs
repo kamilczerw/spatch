@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::{
     patch::error::PatchError,
     path::Spath,
-    resolve::{resolve_mut, value_type_desc},
+    resolve::{resolve_mut, split_member_names, value_type_desc},
 };
 
 /// The "add" operation performs one of the following functions,
@@ -68,16 +68,20 @@ pub fn add(doc: &mut Value, path: Spath, value: Value) -> Result<(), PatchError>
         return Ok(());
     }
 
+    let path = split_member_names(doc, &path).into_owned();
     let parent = path.parent().ok_or(PatchError::missing_parent(&path))?;
 
     let target = resolve_mut(doc, &parent)?;
-    let field = path.field().ok_or(PatchError::missing_final_token(&path))?;
 
     match target {
         Value::Object(obj) => {
-            obj.insert(field, value);
+            let name = path
+                .member_name()
+                .ok_or(PatchError::missing_final_token(&path))?;
+            obj.insert(name, value);
         }
         Value::Array(arr) => {
+            let field = path.field().ok_or(PatchError::missing_final_token(&path))?;
             if field == "-" {
                 arr.push(value);
             } else {
