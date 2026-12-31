@@ -15,7 +15,7 @@ pub enum PatchError {
     NotAContainer { parent: Spath, actual: String },
 
     // Array-specific errors.
-    #[error("Invalid array index token '{token}' at path {path}")]
+    #[error("'{token}' is not an array index or a valid filter, at path {path}")]
     InvalidArrayIndexToken { path: Spath, token: String },
 
     #[error("Array index {index} out of bounds at {path}: length is {len} (index must be <= len)")]

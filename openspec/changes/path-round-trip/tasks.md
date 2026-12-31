@@ -8,14 +8,14 @@
 
 ## 2. Paths that read back
 
-- [ ] 2.1 Failing tests: every key, ID and field name from the proposal, through `diff` and `apply`
-- [ ] 2.2 Escape reference tokens (RFC 6901) when printing; accept `[` in member names
-- [ ] 2.3 Add `Filter` with quoted values and field names (RFC 9535), keeping the 0.7 reading as fallback
-- [ ] 2.4 Treat a bracket token on an object as a member name in every operation
-- [ ] 2.5 Property tests: print then parse, and diff then apply
-- [ ] 2.6 Test which 0.7 paths keep their meaning, and compare with 0.7.2 on random paths
-- [ ] 2.7 Document the path syntax in the README
-- [ ] 2.8 Read paths in linear time, with a test
+- [x] 2.1 Failing tests: every key, ID and field name from the proposal, through `diff` and `apply`
+- [x] 2.2 Escape reference tokens (RFC 6901) when printing; accept `[` in member names
+- [x] 2.3 Add `Filter` with quoted values and field names (RFC 9535), keeping the 0.7 reading as fallback
+- [x] 2.4 Treat a bracket token on an object as a member name in every operation
+- [x] 2.5 Property tests: print then parse, and diff then apply
+- [x] 2.6 Test which 0.7 paths keep their meaning, and compare with 0.7.2 on random paths
+- [x] 2.7 Document the path syntax in the README
+- [x] 2.8 Read paths in linear time, with a test
 
 ## 3. README claims
 

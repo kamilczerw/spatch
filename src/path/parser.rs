@@ -3,26 +3,27 @@ use nom::{
     branch::alt,
     bytes::complete::take_while1,
     character::complete::{char, multispace0, satisfy},
-    combinator::{eof, map, value},
-    error::{ParseError, context},
+    combinator::{all_consuming, eof, map, value},
+    error::{ErrorKind, ParseError, context},
     multi::{many0, separated_list0, separated_list1},
     sequence::{delimited, preceded, separated_pair},
 };
 use nom_language::error::VerboseError;
 
-use super::{Segment, Spath};
+use super::{Filter, Segment, Spath};
 
-// /foo/bar/baz - allowed - simple path
+// A path is a JSON Pointer (RFC 6901) whose tokens may also be filters.
+//
+// /foo/bar/baz - simple path
+// /foo//bar - the middle token is the empty key
+// /foo/a~1b - the key `a/b`
+// /foo/[id=123]/bar - filter
+// /foo/[ id=123, type=active ]/bar - filter with two conditions
+// /foo/[id='a,b']/bar - filter with a quoted value, see `Filter`
+// /foo/[id=12/3]/bar - filter with an unescaped `/`, see `parse_path_0_7`
+// /foo/[id=]/bar, /foo/x[id=1] - keys, because they are not valid filters
 // foo/bar/bas - not allowed, missing leading `/`
-// /foo/ [ id=123 ] /bar - allowed - filter segment
-// /foo/ [ id=123, type=active ] /bar - allowed - multiple conditions in filter
-// /foo/ [ id=123 /bar - not allowed - missing closing `]` in filter
-// /foo//bar - not allowed - empty segment
-// /foo/ [ id=123, ] /bar - not allowed - trailing comma in filter
-// /foo/ [ =123 ] /bar - not allowed - missing key in condition
-// /foo/ [ id= ] /bar - not allowed - missing value in condition
-// /foo/ [ id=123 type=active ] /bar - not allowed - missing comma between conditions
-// /foo/ [ id=12/3 ] /bar - not allowed - invalid character '/' in value
+// /foo/a~b - not allowed, `~` must be `~0`
 pub(crate) fn parse_path(input: &str) -> IResult<&str, Spath, VerboseError<&str>> {
     context(
         "expected a path starting with '/' or empty input",
@@ -31,6 +32,9 @@ pub(crate) fn parse_path(input: &str) -> IResult<&str, Spath, VerboseError<&str>
             value(Spath { segments: vec![] }, eof),
             // normal path: starts with '/'
             |i| {
+                if let Some(path) = parse_path_0_7(i) {
+                    return Ok(("", path));
+                }
                 let (rest, segments) =
                     preceded(char('/'), separated_list0(char('/'), parse_segment)).parse(i)?;
                 Ok((rest, Spath { segments }))
@@ -38,6 +42,37 @@ pub(crate) fn parse_path(input: &str) -> IResult<&str, Spath, VerboseError<&str>
         )),
     )
     .parse(input)
+}
+
+/// Reads a path in which version 0.7 wrote a `/` in a filter without escaping it. Returns `None`
+/// for all other paths.
+///
+/// ```text
+/// /items/[id=a/b]/v  -> "items", [id=a/b], "v"
+/// /items/[id=a~1b]/v -> None, no unescaped `/`
+/// /[id=a/b]/x[y      -> None, 0.7 rejects the path, so it didn't write it
+/// ```
+///
+/// This decides for the path as a whole. Trying the same at every segment takes quadratic time for
+/// a path such as `/[a=x/[a=x/[a=x`, where each filter could end anywhere after it.
+fn parse_path_0_7(input: &str) -> Option<Spath> {
+    let (_, segments) = all_consuming(preceded(char('/'), separated_list0(char('/'), segment_0_7)))
+        .parse(input)
+        .ok()?;
+
+    if !segments.iter().any(|segment| segment.contains('/')) {
+        return None;
+    }
+    let segments = segments.into_iter().map(|segment| {
+        if segment.contains('/') {
+            Filter::parse(segment).map(Segment::Filter)
+        } else {
+            parse_token(segment)
+        }
+    });
+    Some(Spath {
+        segments: segments.collect::<Option<_>>()?,
+    })
 }
 
 // helper: wrap a parser and eat optional whitespace around it
@@ -50,17 +85,14 @@ where
 }
 
 fn parse_segment(input: &str) -> IResult<&str, super::Segment, VerboseError<&str>> {
-    context("segment", alt((parse_filter_segment, parse_key_segment))).parse(input)
+    context("segment", alt((parse_filter_token, parse_key_segment))).parse(input)
 }
 
 fn parse_key_segment(input: &str) -> IResult<&str, Segment, VerboseError<&str>> {
     // One decoded char inside a key token.
     // - `~` must be escaped (~0 or ~1), so we exclude raw '~' here.
-    // - '/' and '[' terminate the token.
-    let key_char = alt((
-        unescape_json_pointer,
-        satisfy(|c| c != '/' && c != '[' && c != '~'),
-    ));
+    // - '/' terminates the token.
+    let key_char = alt((unescape_json_pointer, satisfy(|c| c != '/' && c != '~')));
     context(
         "key segment",
         map(many0(key_char), |chars: Vec<char>| {
@@ -70,14 +102,68 @@ fn parse_key_segment(input: &str) -> IResult<&str, Segment, VerboseError<&str>> 
     .parse(input)
 }
 
-fn parse_filter_segment(input: &str) -> IResult<&str, Segment, VerboseError<&str>> {
-    map(
-        delimited(
-            ws(char('[')),
-            separated_list1(ws(char(',')), parse_condition),
-            ws(char(']')),
-        ),
-        Segment::Filter,
+fn parse_filter_token(input: &str) -> IResult<&str, Segment, VerboseError<&str>> {
+    let (token, rest) = input.split_at(input.find('/').unwrap_or(input.len()));
+    match Filter::parse(token) {
+        Some(filter) => Ok((rest, Segment::Filter(filter))),
+        None => Err(nom::Err::Error(VerboseError::from_error_kind(
+            input,
+            ErrorKind::Verify,
+        ))),
+    }
+}
+
+/// The text of a segment, by the rules of version 0.7.
+fn segment_0_7(input: &str) -> IResult<&str, &str, VerboseError<&str>> {
+    let key_char = alt((unescape_json_pointer, satisfy(|c| !"/[~".contains(c))));
+    let (rest, ()) =
+        alt((value((), parse_filter_segment), value((), many0(key_char)))).parse(input)?;
+    // nom's `recognize` would leave out whitespace at the end of the input.
+    Ok((rest, &input[..input.len() - rest.len()]))
+}
+
+/// Reads one reference token, or returns `None` if it contains a `~` that isn't `~0` or `~1`.
+pub(super) fn parse_token(token: &str) -> Option<Segment> {
+    let (_, segment) = all_consuming(parse_segment).parse(token).ok()?;
+    Some(segment)
+}
+
+/// Decodes a reference token, whether or not it is a filter.
+pub(super) fn unescape_token(token: &str) -> Option<String> {
+    match all_consuming(parse_key_segment).parse(token) {
+        Ok((_, Segment::Field(name))) => Some(name),
+        _ => None,
+    }
+}
+
+/// Escapes a reference token (RFC 6901, section 3).
+pub(super) fn escape_token(text: &str) -> String {
+    text.replace('~', "~0").replace('/', "~1")
+}
+
+/// The characters of a filter in a path, with `~0` and `~1` decoded. The field is the text that
+/// is still to be read. Unlike in a key, any other `~` stands for itself, because version 0.7
+/// didn't escape it.
+pub(super) struct TokenChars<'a>(pub(super) &'a str);
+
+impl Iterator for TokenChars<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.0.chars().next()?;
+        let (rest, decoded) =
+            unescape_json_pointer(self.0).unwrap_or_else(|_| (&self.0[c.len_utf8()..], c));
+        self.0 = rest;
+        Some(decoded)
+    }
+}
+
+/// Reads a filter the way version 0.7 did: no quotes and no escapes.
+fn parse_filter_segment(input: &str) -> IResult<&str, Vec<(String, String)>, VerboseError<&str>> {
+    delimited(
+        ws(char('[')),
+        separated_list1(ws(char(',')), parse_condition),
+        ws(char(']')),
     )
     .parse(input)
 }
@@ -91,7 +177,7 @@ fn parse_condition(input: &str) -> IResult<&str, (String, String), VerboseError<
 }
 
 // identifier for field names in conditions
-fn parse_ident(input: &str) -> IResult<&str, &str, VerboseError<&str>> {
+pub(super) fn parse_ident(input: &str) -> IResult<&str, &str, VerboseError<&str>> {
     let is_ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
     take_while1(is_ident_char).parse(input)
 }
@@ -99,7 +185,11 @@ fn parse_ident(input: &str) -> IResult<&str, &str, VerboseError<&str>> {
 // value inside conditions (simple unescaped token)
 fn parse_value(input: &str) -> IResult<&str, &str, VerboseError<&str>> {
     // can't contain '&' or ']' because they delimit conditions and filters
-    let is_val_char = |c: char| c != ',' && c != ']';
+    let is_val_char = |c: char| {
+        #[cfg(test)]
+        tests::VALUE_CHARS_READ.set(tests::VALUE_CHARS_READ.get() + 1);
+        c != ',' && c != ']'
+    };
     take_while1(is_val_char).parse(input)
 }
 
@@ -122,6 +212,30 @@ mod tests {
 
     use super::*;
 
+    thread_local! {
+        /// Characters looked at by `parse_value`, to notice when a path is scanned repeatedly.
+        pub(super) static VALUE_CHARS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn parsing_should_take_linear_time() {
+        for segment in [
+            "/[a=x", "/[a='x", "/[a=x/]", "/[a=x]/b", "/[a=x,", "/ [a=x", "/a[a=x",
+        ] {
+            let path = segment.repeat(1_000);
+            VALUE_CHARS_READ.set(0);
+
+            let _ = parse_path(&path);
+
+            let read = VALUE_CHARS_READ.get();
+            check!(
+                read <= 2 * path.len(),
+                "{segment}: {read} of {}",
+                path.len()
+            );
+        }
+    }
+
     #[test]
     fn test_parse_path() {
         let input = "/a/b/[id=foo]/c";
@@ -132,7 +246,10 @@ mod tests {
         check!(spath.segments.len() == 4);
         check!(spath.segments[0] == Segment::Field(String::from("a")));
         check!(spath.segments[1] == Segment::Field(String::from("b")));
-        check!(spath.segments[2] == Segment::Filter(vec![("id".to_string(), "foo".to_string())]));
+        check!(
+            spath.segments[2]
+                == Segment::Filter(vec![("id".to_string(), "foo".to_string())].into())
+        );
         check!(spath.segments[3] == Segment::Field(String::from("c")));
     }
 
@@ -141,14 +258,14 @@ mod tests {
         let input = "[key1=val1,key2=val2]";
         let result = parse_filter_segment(input);
         check!(result.is_ok());
-        let (rest, segment) = result.unwrap();
+        let (rest, pairs) = result.unwrap();
         check!(rest == "");
         check!(
-            segment
-                == Segment::Filter(vec![
+            pairs
+                == vec![
                     ("key1".to_string(), "val1".to_string()),
                     ("key2".to_string(), "val2".to_string())
-                ])
+                ]
         );
     }
 
@@ -157,14 +274,14 @@ mod tests {
         let input = "[ key1 = val1, key2=val2]";
         let result = parse_filter_segment(input);
         check!(result.is_ok());
-        let (rest, segment) = result.unwrap();
+        let (rest, pairs) = result.unwrap();
         check!(rest == "");
         check!(
-            segment
-                == Segment::Filter(vec![
+            pairs
+                == vec![
                     ("key1".to_string(), "val1".to_string()),
                     ("key2".to_string(), "val2".to_string())
-                ])
+                ]
         );
     }
 
@@ -219,7 +336,8 @@ mod tests {
         check!(spath.segments.len() == 4);
         check!(spath.segments[0] == Segment::Field(String::from(" a ")));
         check!(spath.segments[1] == Segment::Field(String::from(" b")));
-        check!(spath.segments[2] == Segment::Filter(vec![("id".to_string(), "foo".to_string())]));
+        assert!(let Segment::Filter(filter) = &spath.segments[2]);
+        check!(filter.pairs().collect::<Vec<_>>() == [("id", "foo")]);
         check!(spath.segments[3] == Segment::Field(String::from("c ")));
     }
 
@@ -254,8 +372,14 @@ mod tests {
         let (rest, spath) = result.unwrap();
         check!(rest == "");
         check!(spath.segments.len() == 2);
-        check!(spath.segments[0] == Segment::Filter(vec![("key".to_string(), "val".to_string())]));
-        check!(spath.segments[1] == Segment::Filter(vec![("id".to_string(), "123".to_string())]));
+        check!(
+            spath.segments[0]
+                == Segment::Filter(vec![("key".to_string(), "val".to_string())].into())
+        );
+        check!(
+            spath.segments[1]
+                == Segment::Filter(vec![("id".to_string(), "123".to_string())].into())
+        );
     }
 
     #[test]
