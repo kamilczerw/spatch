@@ -9,6 +9,7 @@ use crate::{
         options::DiffGranularity,
     },
     path::Spath,
+    resolve::filter_text,
 };
 
 use super::Patch;
@@ -292,7 +293,7 @@ fn item_identity(
     for key in index_keys {
         match obj.get(*key) {
             None => errors.push(DiffError::missing_index_key(item_path, key)),
-            Some(value) => match index_key_value_to_filter(value) {
+            Some(value) => match filter_text(value) {
                 Some(filter) => identity.push(filter),
                 None if composite => errors.push(DiffError::non_string_index_key_in_field(
                     item_path, key, value,
@@ -302,15 +303,6 @@ fn item_identity(
         }
     }
     (errors.is_empty().then_some(identity), errors)
-}
-
-fn index_key_value_to_filter(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-    }
 }
 
 fn diff_array_indexed(
