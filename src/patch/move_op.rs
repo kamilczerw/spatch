@@ -438,4 +438,18 @@ mod tests {
 
         check!(doc == json!({"a": 1, "b": 2}));
     }
+
+    #[test]
+    fn move_from_a_boolean_filter_should_succeed() {
+        let mut doc = json!({"items": [{"id": false}, {"id": true}]});
+
+        let result = move_op(
+            &mut doc,
+            "/items/[id=true]".try_into().unwrap(),
+            "/moved".try_into().unwrap(),
+        );
+
+        check!(result == Ok(()));
+        check!(doc == json!({"items": [{"id": false}], "moved": {"id": true}}));
+    }
 }

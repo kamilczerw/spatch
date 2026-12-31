@@ -2,9 +2,9 @@
 
 ## 1. One filter matcher
 
-- [ ] 1.1 Failing tests: `remove` and `move` with number, boolean and composite filters; `[id=TRUE]` and `[id=1e2]` next to a loosely equal item
-- [ ] 1.2 Add `resolve::find_item` and use it in the resolver and in `remove`
-- [ ] 1.3 Share the "JSON value to filter text" function between `diff` and the matcher
+- [x] 1.1 Failing tests: `remove` and `move` with number, boolean and composite filters; `[id=TRUE]` and `[id=1e2]` next to a loosely equal item
+- [x] 1.2 Add `resolve::find_item` and use it in the resolver and in `remove`
+- [x] 1.3 Share the "JSON value to filter text" function between `diff` and the matcher
 
 ## 2. Paths that read back
 

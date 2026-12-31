@@ -160,23 +160,54 @@ where
     A: Deref<Target = serde_json::Value>,
 {
     let type_name = value_type_desc(&doc);
-    let arr = doc
-        .array_iter()
-        .ok_or(ResolveError::type_mismatch("array", &type_name, path))?;
+    let index = {
+        let items = doc
+            .as_array()
+            .ok_or_else(|| ResolveError::type_mismatch("array", &type_name, path))?;
+        find_item(items, conditions).ok_or(ResolveError::NotFound)?
+    };
+    doc.get_index(index).ok_or(ResolveError::NotFound)
+}
 
-    arr.into_iter()
-        .find_map(|item| {
-            // Find an item that matches all conditions
-            let matches = conditions.iter().all(|(k, v)| {
-                item.deref()
-                    .get(k) // use shared view for matching
-                    .is_some_and(|val| value_matches_filter(val, v))
-            });
-
-            // If matches, return ref to item
-            matches.then_some(item)
+/// Index of the array item selected by a filter, or `None` if no item matches.
+///
+/// Every operation goes through this function, so that they all select the same item. An item
+/// whose values have exactly the text of the filter wins over one that only matches loosely:
+///
+/// ```text
+/// [{"id": true}, {"id": "TRUE"}]   [id=TRUE] -> 1
+/// [{"id": true}]                   [id=TRUE] -> 0
+/// ```
+pub(crate) fn find_item(
+    items: &[serde_json::Value],
+    conditions: &[(FieldName, FieldValue)],
+) -> Option<usize> {
+    let position = |matches: fn(&serde_json::Value, &str) -> bool| {
+        items.iter().position(|item| {
+            conditions
+                .iter()
+                .all(|(k, v)| item.get(k).is_some_and(|val| matches(val, v)))
         })
-        .ok_or(ResolveError::NotFound)
+    };
+
+    position(|val, text| filter_text(val).as_deref() == Some(text))
+        .or_else(|| position(|val, text| value_matches_filter(val, text)))
+}
+
+/// Text that stands for `value` in a filter, or `None` if a filter can't express it.
+///
+/// ```text
+/// "a" -> a    11 -> 11    true -> true    null, [], {} -> None
+/// ```
+pub(crate) fn filter_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+            None
+        }
+    }
 }
 
 fn value_matches_filter<V>(val: V, filter_value: &str) -> bool
@@ -615,5 +646,30 @@ mod tests {
 
         check!(result == &expected);
         check!(doc["items"][0] == expected);
+    }
+
+    #[test]
+    fn find_item_should_prefer_the_item_with_the_exact_text() {
+        let find = |items: Value, text: &str| {
+            find_item(
+                items.as_array().unwrap(),
+                &[("id".to_string(), text.to_string())],
+            )
+        };
+
+        check!(find(json!([{"id": true}, {"id": "TRUE"}]), "TRUE") == Some(1));
+        check!(find(json!([{"id": 100.0}, {"id": "1e2"}]), "1e2") == Some(1));
+        check!(find(json!([{"id": true}]), "TRUE") == Some(0));
+        check!(find(json!([{"id": 100.0}]), "1e2") == Some(0));
+        check!(find(json!([{"id": null}, {"id": []}, 1]), "null") == None);
+    }
+
+    #[test]
+    fn find_item_should_match_numbers_that_do_not_survive_parsing() {
+        // serde_json reads some printed floats back as a neighbouring number.
+        let id = json!(-3.597847523160892e-242);
+        let text = filter_text(&id).unwrap();
+
+        check!(find_item(&[json!({ "id": id })], &[("id".to_string(), text)]) == Some(0));
     }
 }

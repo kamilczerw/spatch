@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::{
     patch::error::PatchError,
     path::{Segment, Spath},
-    resolve::{ResolveError, resolve_mut, value_type_desc},
+    resolve::{ResolveError, find_item, resolve_mut, value_type_desc},
 };
 
 /// The "remove" operation removes the value at the target location.
@@ -37,7 +37,7 @@ pub fn remove(doc: &mut Value, path: Spath) -> Result<(), PatchError> {
                 Segment::Field(field) => field
                     .parse()
                     .map_err(|_| PatchError::invalid_array_index_token(&path, field))?,
-                Segment::Filter(filters) => find_array_index(arr, filters)
+                Segment::Filter(filters) => find_item(arr, filters)
                     .ok_or(PatchError::ResolveError(ResolveError::NotFound))?,
             };
 
@@ -51,19 +51,6 @@ pub fn remove(doc: &mut Value, path: Spath) -> Result<(), PatchError> {
         }
     }
     Ok(())
-}
-
-fn find_array_index(arr: &[Value], filters: &[(String, String)]) -> Option<usize> {
-    for (index, item) in arr.iter().enumerate() {
-        if filters.iter().all(|(k, v)| {
-            item.get(k)
-                .and_then(|val| val.as_str())
-                .is_some_and(|val_str| val_str == v)
-        }) {
-            return Some(index);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -344,5 +331,32 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[test]
+    fn remove_with_number_and_boolean_filters_should_succeed() {
+        for (id, path) in [
+            (json!(11), "/items/[id=11]"),
+            (json!(1.5), "/items/[id=1.5]"),
+            (json!(true), "/items/[id=true]"),
+        ] {
+            let mut doc = json!({"items": [{"id": "z"}, {"id": id}]});
+
+            check!(
+                remove(&mut doc, path.try_into().unwrap()) == Ok(()),
+                "{path}"
+            );
+            check!(doc == json!({"items": [{"id": "z"}]}), "{path}");
+        }
+    }
+
+    #[test]
+    fn remove_with_composite_filter_containing_a_number_should_succeed() {
+        let mut doc = json!({"items": [{"region": "eu", "code": 1}, {"region": "eu", "code": 2}]});
+
+        let result = remove(&mut doc, "/items/[region=eu,code=2]".try_into().unwrap());
+
+        check!(result == Ok(()));
+        check!(doc == json!({"items": [{"region": "eu", "code": 1}]}));
     }
 }
