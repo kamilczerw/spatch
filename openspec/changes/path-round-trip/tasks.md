@@ -19,6 +19,6 @@
 
 ## 3. README claims
 
-- [ ] 3.1 Correct what the README says about RFC 6902 output and about applying patches from the CLI
-- [ ] 3.2 Document the list order limitation
-- [ ] 3.3 Replace the README examples with real output
+- [x] 3.1 Correct what the README says about RFC 6902 output and about applying patches from the CLI
+- [x] 3.2 Document the list order limitation
+- [x] 3.3 Replace the README examples with real output
