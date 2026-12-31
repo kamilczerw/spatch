@@ -1,22 +1,25 @@
 # Spatch - JSON Patch with Schema‑Aware Array Paths
 
-A Rust library and CLI for working with JSON Patch (RFC 6902) that adds optional,
-schema‑aware paths for stable array element addressing, while always producing
-and consuming standard JSON Patch operations.
+A Rust library and CLI that adds optional, schema‑aware paths to JSON Patch (RFC 6902), so
+that array elements can be addressed by identity instead of position.
 
 This tool solves a common problem with JSON Patch: array elements are addressed by
 index, which makes diffs fragile and patches noisy when arrays are reordered or elements
 are inserted/removed. When a JSON Schema is available, this crate allows you to address
-array elements by semantic identity (e.g. a key field), and compiles those paths
-down to ordinary RFC 6902 patches.
+array elements by semantic identity (e.g. a key field).
+
+A patch that uses such paths has the format of a JSON Patch, but only spatch can apply it: other
+JSON Patch tools don't know what `[id=foo]` means. Without a schema, `spatch diff` writes a patch
+that any RFC 6902 tool can apply.
 
 📣 **Design discussion & feedback wanted:**\
 [https://github.com/kamilczerw/spatch/discussions/1](https://github.com/kamilczerw/spatch/discussions/1)
 
 ## Key Ideas
 
-- **RFC 6902 remains the wire format** -
-  Generated patches are always valid JSON Patch. No extensions, no custom ops.
+- **The patch format is RFC 6902, with one extension** -
+  Patches use the standard operations and fields. The only addition is that a path segment can be
+  a filter such as `[id=foo]`, see [Path syntax](#path-syntax).
 
 - **Semantic paths are optional and schema-enhanced**
   Semantic array paths can be resolved without a schema (as long as the JSON contains
@@ -46,7 +49,7 @@ down to ordinary RFC 6902 patches.
   - Schema‑aware diffs using semantic array paths
   - Compact or granular object diffs, depending on whether you want smaller
     patches or review-friendly patches
-- Apply JSON Patch operations from a file
+- Apply patches, with or without semantic paths (library only, `spatch::patch::apply`)
 - Read values at a path
   - Standard JSON Pointer
   - Schema‑aware semantic paths
@@ -154,6 +157,15 @@ Will output a standard JSON Patch with index-based array paths.
       "name": "Item Two",
       "value": 200
     }
+  },
+  {
+    "op": "add",
+    "path": "/list/-",
+    "value": {
+      "id": "item-4",
+      "name": "Item 4",
+      "value": 40
+    }
   }
 ]
 ```
@@ -169,19 +181,29 @@ Will produce a JSON Patch with semantic array paths:
 ```json
 [
   {
-    "op": "replace",
-    "path": "/list/[id=item-2]",
+    "op": "add",
+    "path": "/list/-",
     "value": {
-      "id": "item-2",
-      "name": "Item Two",
-      "value": 200
+      "id": "item-4",
+      "name": "Item 4",
+      "value": 40
     }
+  },
+  {
+    "op": "replace",
+    "path": "/list/[id=item-2]/name",
+    "value": "Item Two"
+  },
+  {
+    "op": "replace",
+    "path": "/list/[id=item-2]/value",
+    "value": 200
   }
 ]
 ```
 
 By default the diff is `compact`: when it serialises smaller, an object change collapses into a
-whole-object `replace`. Use `--granularity granular` to keep per-field operations instead:
+whole-object `replace`, as in the first example. Changes below a semantic path never collapse. Use `--granularity granular` to keep per-field operations instead:
 
 ```bash
 spatch diff --granularity granular examples/simple.json examples/simple-new.json
@@ -189,12 +211,27 @@ spatch diff --granularity granular examples/simple.json examples/simple-new.json
 
 ```json
 [
-  { "op": "replace", "path": "/list/1/name", "value": "Item Two" },
-  { "op": "replace", "path": "/list/1/value", "value": 200 }
+  {
+    "op": "replace",
+    "path": "/list/1/name",
+    "value": "Item Two"
+  },
+  {
+    "op": "replace",
+    "path": "/list/1/value",
+    "value": 200
+  },
+  {
+    "op": "add",
+    "path": "/list/-",
+    "value": {
+      "id": "item-4",
+      "name": "Item 4",
+      "value": 40
+    }
+  }
 ]
 ```
-
-(Abridged: the real output also contains the `add` operation for the new list item.)
 
 If the diff fails, every error is printed to stderr, one per line, prefixed with `left:` or
 `right:` for the input it was found in, and the exit code is `1`:
@@ -263,6 +300,12 @@ and paths carry one pair per field, in the schema's order:
 
 An empty array, or one with non-string entries, is an invalid declaration and is reported as a
 diff error. Errors for composite keys name the field at fault.
+
+### List order
+
+A keyed array is treated as a set. New items are appended with `add /list/-`, and a different order
+alone gives an empty patch. After applying the patch, the array has the right items, but not
+necessarily in the order of the target document.
 
 ### Path syntax
 
@@ -467,13 +510,13 @@ Example granular output:
 
 ```json
 [
-  { "op": "replace", "path": "/settings/theme", "value": "dark" },
   { "op": "replace", "path": "/settings/language", "value": "pl" },
-  { "op": "replace", "path": "/settings/notifications", "value": false }
+  { "op": "replace", "path": "/settings/notifications", "value": false },
+  { "op": "replace", "path": "/settings/theme", "value": "dark" }
 ]
 ```
 
-Both modes still produce JSON Patch operations. You can pick the representation
+Both modes use the same operations and paths. You can pick the representation
 that is best for your users without changing the patch format your system stores
 or transmits.
 
@@ -485,7 +528,7 @@ JSON Patch is a solid standard, but **index‑based array addressing is brittle*
 - Insertions shift indices and invalidate patches
 - Logical identity is lost
 
-This crate keeps JSON Patch unchanged, but uses JSON Schema to recover **semantic
+This crate keeps the operations of JSON Patch, and uses JSON Schema to recover **semantic
 identity** for array elements, producing patches that are:
 
 - More stable
